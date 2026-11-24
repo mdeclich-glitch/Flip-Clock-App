@@ -1833,9 +1833,14 @@ body.ui .cpal.open{pointer-events:auto}
       } else lastAct = Date.now();
     }, true);
   });
+  window.addEventListener('focus', function(){ lastAct = Date.now(); }); /* rientro nell'app: l'inattività riparte da zero */
   ipcRenderer.on('saver-closed', function(){ wake(); }); /* l'input che ha chiuso lo screensaver riparte da zero */
   setInterval(function(){
     if (blackout.classList.contains('show') || saverOn || saverAsk) return;
+    /* L'inattività si conta solo con l'orologio in primo piano: se la finestra non ha il focus (altra app davanti,
+       finestra ridotta...) il timer riparte da zero, così lo screensaver non compare sopra ad altre app e,
+       tornando all'orologio, ci sono 5 minuti pieni prima che parta. */
+    if (!document.hasFocus()){ lastAct = Date.now(); return; }
     if (alarmT) return;                                    /* mentre suona l'allarme resta acceso */
     if ((lockDlg && lockDlg.open) || (dlg && dlg.open) || (panel && panel.open) || ringQ.length) return;
     if (Date.now() - lastAct <= IDLE_MIN * 60000) return;
