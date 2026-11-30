@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell, net } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell, net, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -8,7 +8,8 @@ const { autoUpdater } = require('electron-updater');
 
 /* Versione dell'"involucro" (questo file). Aumentala SOLO se cambi main.js in modo che
    i vecchi index.html/mini.html/screensaver.html non funzionino più: in quel caso serve rifare npm run dist. */
-const SHELL_API = 10; // 10: icone di avvio Spotify/Pear + pillola batteria/Wi-Fi/Bluetooth (nuovi canali IPC apps-running, sys-status, open-quick-settings)
+const SHELL_API = 11; // 11: 20-20-20 automatico (nuovi canali IPC eye-get, eye-toggle, eye-skip; usa powerMonitor)
+                     // 10: icone di avvio Spotify/Pear + pillola batteria/Wi-Fi/Bluetooth (nuovi canali IPC apps-running, sys-status, open-quick-settings)
                      // 9: screensaver parte anche con musicPass/focus bloccati (dopo 10 min) + log saver-debug.log
                      // 8: finestra UniMiB (nuovo canale IPC open-uni, solo domini *.unimib.it)
                      // 7: eccezione schermo intero per Spotify/Pear (nuovo canale IPC music-pass)
@@ -322,6 +323,104 @@ function closeMini() {
 }
 
 /* ---------- Screensaver: una finestra nera per monitor, l'orologio solo sul principale ---------- */
+/* ---------- 20-20-20 automatico ----------
+   Conta i minuti di utilizzo REALE del PC (anche fuori dall'app, con powerMonitor.getSystemIdleTime).
+   Dopo 20 minuti compare un overlay a schermo intero di 20 secondi ("guarda lontano").
+   Il contatore riparte da zero se: resti inattivo 5 minuti, blocchi lo schermo, il PC va in sospensione,
+   parte lo screensaver, finisci (o salti) una pausa. "Non disturbare" (pulsante occhio) lo sospende. */
+const EYE_WORK_MS = 20 * 60 * 1000;   // utilizzo dopo cui scatta la pausa
+const EYE_BREAK_S = 20;               // durata della pausa
+const EYE_IDLE_RESET_S = 5 * 60;      // inattività che vale come pausa già fatta
+let eyeDnd = false;                   // "non disturbare" (salvato in settings.json)
+let eyeActiveMs = 0, eyeLast = Date.now(), eyeWins = [], eyeEndTimer = null, eyeOpenAt = 0;
+
+const EYE_HTML = `<!DOCTYPE html><html lang="it"><head><meta charset="utf-8"><title>Guarda lontano</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:#000;color:#ece8dd;user-select:none;cursor:default;
+  font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}
+body{display:flex;align-items:center;justify-content:center}
+#box{display:flex;flex-direction:column;align-items:center;gap:3vh;text-align:center}
+#num{font-size:min(34vh,30vw);font-weight:700;letter-spacing:-.03em;line-height:1;font-variant-numeric:tabular-nums;
+  padding:.1em .26em;border-radius:.09em;color:#ece8dd;
+  background:linear-gradient(180deg,#262626 0,#151515 50%,#101010 50%,#1c1c1c 100%);
+  box-shadow:0 0 0 1px #050505,0 3vh 8vh rgba(0,0,0,.9)}
+h1{font-size:max(22px,4.2vh);font-weight:600}
+p{font-size:max(15px,2.6vh);color:#a8a49a}
+button{margin-top:2vh;font:inherit;font-size:max(14px,2.2vh);font-weight:600;color:#ece8dd;background:#2a2a2a;border:0;
+  border-radius:12px;padding:12px 26px;cursor:pointer}
+button:hover{background:#3a3a3a}
+button:focus-visible{outline:2px solid #ece8dd;outline-offset:2px}
+</style></head><body>
+<div id="box" hidden>
+  <div id="num">20</div>
+  <h1>Guarda lontano</h1>
+  <p>Fissa qualcosa a circa 6 metri</p>
+  <button id="skip" tabindex="-1">Salta</button>
+</div>
+<script>
+const { ipcRenderer } = require('electron');
+const q = new URLSearchParams(location.search), end = +q.get('end'), t0 = Date.now();
+if (q.get('blank') !== '1') {
+  document.getElementById('box').hidden = false;
+  const num = document.getElementById('num');
+  const draw = () => { num.textContent = String(Math.max(0, Math.ceil((end - Date.now()) / 1000))).padStart(2, '0'); };
+  draw(); setInterval(draw, 200);
+  const skip = () => { if (Date.now() - t0 > 1500) ipcRenderer.send('eye-skip'); }; /* evita salti involontari mentre scrivi */
+  document.getElementById('skip').onclick = skip;
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') skip(); });
+}
+</script></body></html>`;
+
+function eyeClose(reset) {
+  clearTimeout(eyeEndTimer); eyeEndTimer = null;
+  const ws = eyeWins; eyeWins = [];
+  ws.forEach(w => { if (!w.isDestroyed()) w.close(); });
+  if (reset) { eyeActiveMs = 0; eyeLast = Date.now(); }
+}
+function eyeShow() {
+  if (eyeWins.length) return;
+  const file = path.join(app.getPath('userData'), 'eye-break.html');
+  try { fs.writeFileSync(file, EYE_HTML); } catch (e) { return; }
+  const end = Date.now() + EYE_BREAK_S * 1000;
+  const primary = screen.getPrimaryDisplay().id;
+  eyeOpenAt = Date.now();
+  screen.getAllDisplays().forEach(d => {
+    const w = new BrowserWindow({
+      x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height,
+      frame: false, show: false, backgroundColor: '#000', skipTaskbar: true, fullscreen: true,
+      webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false }
+    });
+    w.setAlwaysOnTop(true, 'screen-saver');
+    w.loadFile(file, { query: { end: String(end), blank: d.id === primary ? '0' : '1' } });
+    w.once('ready-to-show', () => { w.show(); w.moveTop(); if (d.id === primary) w.focus(); });
+    w.on('closed', () => { eyeWins = eyeWins.filter(x => x !== w); });
+    eyeWins.push(w);
+  });
+  eyeEndTimer = setTimeout(() => eyeClose(true), EYE_BREAK_S * 1000);
+}
+function eyeTick() {
+  const now = Date.now(), dt = Math.min(now - eyeLast, 15000); // un salto lungo (sospensione) non conta come uso
+  eyeLast = now;
+  if (eyeWins.length) return;
+  if (eyeDnd || saverWins.length || powerMonitor.getSystemIdleTime() >= EYE_IDLE_RESET_S) { eyeActiveMs = 0; return; }
+  eyeActiveMs += dt;
+  if (eyeActiveMs >= EYE_WORK_MS) eyeShow();
+}
+function startEyeWatch() {
+  eyeDnd = readSettings().eyeDnd === true;
+  ['suspend', 'resume', 'lock-screen', 'unlock-screen'].forEach(ev => powerMonitor.on(ev, () => { eyeActiveMs = 0; eyeLast = Date.now(); }));
+  setInterval(eyeTick, 5000);
+}
+ipcMain.handle('eye-get', () => ({ dnd: eyeDnd }));
+ipcMain.handle('eye-toggle', () => {
+  eyeDnd = !eyeDnd;
+  try { fs.writeFileSync(settingsFile(), JSON.stringify(Object.assign(readSettings(), { eyeDnd }))); } catch (err) {}
+  eyeClose(true);
+  return { dnd: eyeDnd };
+});
+ipcMain.on('eye-skip', () => { if (Date.now() - eyeOpenAt > 1500) eyeClose(true); });
+
 let saverWins = []; // finestre dello screensaver aperte dall'app (in modalità /s restano vuote)
 function startScreensaver(embedded) {
   const primary = screen.getPrimaryDisplay().id;
@@ -841,6 +940,7 @@ app.whenReady().then(() => {
   if (MODE === 'saver') { startScreensaver(); return; }
 
   createWindow();
+  startEyeWatch();
   setTimeout(checkLiveUpdate, 8000);
   setInterval(checkLiveUpdate, 6 * 60 * 60 * 1000);
   setTimeout(checkShellUpdate, 15000);
