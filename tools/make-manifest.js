@@ -18,7 +18,7 @@ const shellApi = shellApiMatch ? parseInt(shellApiMatch[1], 10) : 1;
 const targetFiles = ['index.html', 'mini.html', 'screensaver.html'];
 const files = {};
 
-for (const name of ['index.html', 'mini.html', 'screensaver.html']) {
+for (const name of targetFiles) {
   const filePath = path.join(root, name);
   if (fs.existsSync(filePath)) {
     const text = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
@@ -27,12 +27,6 @@ for (const name of ['index.html', 'mini.html', 'screensaver.html']) {
 }
 
 const manifestPath = path.join(root, 'manifest.json');
-const manifestData = {
-  version: pkg.version,
-  shellApi: shellApi,
-  files: files
-};
-
 const shellHash = crypto.createHash('sha256')
   .update(fs.readFileSync(path.join(root, 'main.js'), 'utf8').replace(/\r\n/g, '\n')).digest('hex');
 

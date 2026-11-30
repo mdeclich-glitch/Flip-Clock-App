@@ -156,7 +156,7 @@ dialog .row{display:flex;gap:10px;justify-content:flex-end}
 /* --- Controlli timer compatti --- */
 .tctl{display:flex;align-items:center;gap:6px;padding:5px;margin-top:calc(var(--h)*-.03);background:var(--card);
   border:1px solid #232323;border-radius:999px;opacity:0;transition:opacity .3s;pointer-events:none}
-body.ui .tctl,.tctl.show{opacity:1;pointer-events:auto}
+body.ui .tctl{opacity:1;pointer-events:auto}
 .tctl button{border:0;background:transparent;color:#8a8a8a;padding:0;display:grid;place-items:center}
 .tctl button:hover{background:#242424;color:#fff}
 .tctl svg{width:18px;height:18px;fill:currentColor}
@@ -166,8 +166,6 @@ body.ui .tctl,.tctl.show{opacity:1;pointer-events:auto}
 .seg{display:flex;gap:2px;margin-left:2px;padding-left:8px;border-left:1px solid #2a2a2a}
 .tctl .seg button{padding:7px 11px;border-radius:999px;font-size:12px}
 .tctl .seg button[aria-pressed="true"]{background:#2a2a2a;color:#fff}
-.timer.ring{animation:blink 1s ease-in-out infinite}
-@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}
 /* Barra comandi su una sola riga: scheda a sinistra, collegamenti a destra */
 .bar{justify-content:flex-start}
 .b2{justify-content:flex-end;bottom:calc(env(safe-area-inset-bottom,0px) + 18px)}
@@ -698,8 +696,7 @@ body.ui .cpal.open{pointer-events:auto}
     ringStart({kind: 'pomo', title: title, label: ended === 2 ? 'Hai finito tutte le sessioni' : 'Prossima: ' + modes[next].n,
                stopLabel: btn, onStop: ended === 2 ? null : startTimer});
   }
-  /* Allarme: si ripete finché non avvii (o azzeri) un timer */
-  var alarmT = 0;
+  /* Suono allarme */
   function beepOnce(){
     ensureAudio(); if (!actx) return;
     try {
@@ -716,15 +713,6 @@ body.ui .cpal.open{pointer-events:auto}
       });
     } catch(e){}
   }
-  function startAlarm(){
-    stopAlarm(); beepOnce(); alarmT = setInterval(beepOnce, 1400);
-    ptimer.classList.add('ring'); tctl.classList.add('show');
-    wake(); /* se lo schermo era nero, si riaccende quando suona l'allarme */
-  }
-  function stopAlarm(){
-    clearInterval(alarmT); alarmT = 0;
-    ptimer.classList.remove('ring'); tctl.classList.remove('show');
-  }
   setInterval(function(){
     if (!running) return;
     left = (endAt - Date.now()) / 1000;
@@ -736,18 +724,13 @@ body.ui .cpal.open{pointer-events:auto}
     modes.forEach(function(m, i){
       var b = document.createElement('button');
       b.textContent = m.t; b.title = m.n;
-      b.onclick = function(e){ e.stopPropagation(); stopAlarm(); setMode(i); };
+      b.onclick = function(e){ e.stopPropagation(); setMode(i); };
       pseg.appendChild(b);
     });
   }
   buildSeg();
   function startTimer(){
-    stopAlarm();
-    try {
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (!actx) actx = new AC();
-      if (actx.state === 'suspended') actx.resume();
-    } catch(x){}
+    ensureAudio();
     endAt = Date.now() + left * 1000; running = true; draw();
   }
   pstart.onclick = function(e){
@@ -761,11 +744,11 @@ body.ui .cpal.open{pointer-events:auto}
   pomoBtn.onclick = function(e){
     e.stopPropagation();
     if (wrapper.classList.contains('pomo')){ document.getElementById('pclose').onclick(e); return; }
-    stopAlarm(); wrapper.classList.add('pomo'); pomoBtn.classList.add('act');
+    wrapper.classList.add('pomo'); pomoBtn.classList.add('act');
     done = 0; setMode(0); startTimer();
   };
   document.getElementById('pclose').onclick = function(e){
-    e.stopPropagation(); stopAlarm(); done = 0; setMode(0);
+    e.stopPropagation(); done = 0; setMode(0);
     wrapper.classList.remove('pomo'); pomoBtn.classList.remove('act');
   };
   /* 20-20-20 automatico: il conteggio dell'uso del PC e l'overlay sono in main.js (partono da soli).
@@ -785,7 +768,7 @@ body.ui .cpal.open{pointer-events:auto}
   };
   eyeUi();
   ipcRenderer.invoke('eye-get').then(function(r){ eyeDnd = !!(r && r.dnd); eyeUi(); }).catch(function(){});
-  document.getElementById('preset').onclick = function(e){ e.stopPropagation(); stopAlarm(); setMode(mi); };
+  document.getElementById('preset').onclick = function(e){ e.stopPropagation(); setMode(mi); };
   draw();
 
   /* ---------- Gestione Schermo Intero & Sfida Motivazionale ---------- */
@@ -978,10 +961,24 @@ body.ui .cpal.open{pointer-events:auto}
     var v = b64(a);
     crypto.subtle.digest('SHA-256', new TextEncoder().encode(v)).then(function(h){
       LS.set('sp_cid', cid); LS.set('sp_v', v);
-      location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
+      var authUrl = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
         response_type: 'code', client_id: cid, scope: 'user-read-playback-state user-modify-playback-state',
         redirect_uri: redirect, code_challenge_method: 'S256', code_challenge: b64(h)
       });
+      return ipcRenderer.invoke('spotify-auth', authUrl);
+    }).then(function(res){
+      var verifier = LS.get('sp_v');
+      LS.del('sp_v');
+      if (res && res.code && verifier){
+        tokenReq({grant_type: 'authorization_code', code: res.code, redirect_uri: redirect, code_verifier: verifier})
+          .then(function(){ sp.on = true; render(); pollSp(); })
+          .catch(function(){ msg('Spotify: accesso non riuscito'); });
+      } else if (res && res.error){
+        msg('Spotify: accesso annullato');
+      }
+    }).catch(function(){
+      LS.del('sp_v');
+      msg('Spotify: accesso non riuscito');
     });
   }
   function tokenReq(p){
@@ -1252,15 +1249,6 @@ body.ui .cpal.open{pointer-events:auto}
   }
   setInterval(autoPear, 10000); autoPear();
 
-  var q = new URLSearchParams(location.search);
-  if (q.get('code') && LS.get('sp_v')){
-    tokenReq({grant_type: 'authorization_code', code: q.get('code'), redirect_uri: redirect, code_verifier: LS.get('sp_v')})
-      .then(function(){ LS.del('sp_v'); sp.on = true; render(); pollSp(); })
-      .catch(function(){ msg('Spotify: accesso non riuscito'); });
-    history.replaceState(null, '', location.pathname);
-  } else if (q.get('error')){
-    msg('Spotify: accesso annullato'); history.replaceState(null, '', location.pathname);
-  }
   render(); pollSp(); pollYt(); pollPe();
   var pollN = 0;
   setInterval(function(){
@@ -1790,7 +1778,7 @@ body.ui .cpal.open{pointer-events:auto}
        finestra ridotta...) il timer riparte da zero, così lo screensaver non compare sopra ad altre app e,
        tornando all'orologio, ci sono 5 minuti pieni prima che parta. */
     if (!document.hasFocus()){ lastAct = Date.now(); return; }
-    if (alarmT) return;                                    /* mentre suona l'allarme resta acceso */
+    if (ringT) return;                                     /* mentre suona l'allarme resta acceso */
     if ((lockDlg && lockDlg.open) || (dlg && dlg.open) || (panel && panel.open) || ringQ.length) return;
     if (Date.now() - lastAct <= IDLE_MIN * 60000) return;
     saverAsk = true;

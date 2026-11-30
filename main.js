@@ -8,7 +8,8 @@ const { autoUpdater } = require('electron-updater');
 
 /* Versione dell'"involucro" (questo file). Aumentala SOLO se cambi main.js in modo che
    i vecchi index.html/mini.html/screensaver.html non funzionino più: in quel caso serve rifare npm run dist. */
-const SHELL_API = 11; // 11: 20-20-20 automatico (nuovi canali IPC eye-get, eye-toggle, eye-skip; usa powerMonitor)
+const SHELL_API = 12; // 12: login Spotify in finestra isolata (nuovo canale IPC spotify-auth)
+                     // 11: 20-20-20 automatico (nuovi canali IPC eye-get, eye-toggle, eye-skip; usa powerMonitor)
                      // 10: icone di avvio Spotify/Pear + pillola batteria/Wi-Fi/Bluetooth (nuovi canali IPC apps-running, sys-status, open-quick-settings)
                      // 9: screensaver parte anche con musicPass/focus bloccati (dopo 10 min) + log saver-debug.log
                      // 8: finestra UniMiB (nuovo canale IPC open-uni, solo domini *.unimib.it)
@@ -166,24 +167,6 @@ function createWindow() {
 
   mainWindow.loadFile(pagePath('index.html'));
 
-  // Intercetta il reindirizzamento OAuth di Spotify
-  const handleRedirect = (url) => {
-    if (url.startsWith('https://127.0.0.1/')) {
-      const queryParams = url.split('?')[1] || '';
-      mainWindow.loadFile(pagePath('index.html'), { search: queryParams });
-      return true;
-    }
-    return false;
-  };
-
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (handleRedirect(url)) event.preventDefault();
-  });
-
-  mainWindow.webContents.on('will-redirect', (event, url) => {
-    if (handleRedirect(url)) event.preventDefault();
-  });
-
   // Schermo intero protetto: se la finestra viene minimizzata (gesture a 4 dita,
   // Win+D, Win+M...) la riporta subito davanti.
   const keepFront = () => {
@@ -201,6 +184,7 @@ function createWindow() {
     if (miniWindow && !miniWindow.isDestroyed()) miniWindow.close();
     closeSaverWindows();
     if (uniWindow && !uniWindow.isDestroyed()) uniWindow.close();
+    if (authWindow && !authWindow.isDestroyed()) authWindow.close();
   });
   // Tornando sull'orologio (Alt+Tab, barra delle applicazioni...) il blocco davanti a tutto si ripristina
   mainWindow.on('focus', () => { if (musicPass) endMusicPass(); });
@@ -433,7 +417,7 @@ function startScreensaver(embedded) {
     });
     w.setAlwaysOnTop(true, 'screen-saver');
     w.loadFile(pagePath('screensaver.html'), {
-      query: { blank: d.id === primary ? '0' : '1', h24: s.h24 === false ? '0' : '1', case: s.flipCase || 'dark', embedded: embedded ? '1' : '0' }
+      query: { blank: d.id === primary ? '0' : '1', h24: s.h24 === false ? '0' : '1', embedded: embedded ? '1' : '0' }
     });
     w.once('ready-to-show', () => {
       w.show();
@@ -619,6 +603,85 @@ function openUni() {
   if (locked) raiseUni();
 }
 ipcMain.on('open-uni', () => { if (mainWindow && !mainWindow.isDestroyed()) openUni(); });
+
+/* ---------- Login OAuth di Spotify in finestra isolata ----------
+   La pagina di accesso di Spotify non deve aprirsi in mainWindow (che ha nodeIntegration: true),
+   quindi viene aperta in una finestra sandbox dedicata e il codice OAuth torna via IPC. */
+let authWindow = null;
+ipcMain.handle('spotify-auth', (e, authUrl) => new Promise((resolve) => {
+  if (typeof authUrl !== 'string' || !authUrl.startsWith('https://accounts.spotify.com/authorize?')) {
+    return resolve({ error: 'invalid-url' });
+  }
+  if (authWindow && !authWindow.isDestroyed()) authWindow.close();
+
+  let settled = false;
+  const finish = (res) => {
+    if (settled) return;
+    settled = true;
+    if (w && !w.isDestroyed()) w.close();
+    resolve(res);
+  };
+
+  const w = new BrowserWindow({
+    width: 520, height: 720,
+    parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+    autoHideMenuBar: true,
+    title: 'Accedi a Spotify',
+    webPreferences: { partition: 'persist:spotify', nodeIntegration: false, contextIsolation: true, sandbox: true }
+  });
+  authWindow = w;
+  if (locked) { w.setAlwaysOnTop(true, 'screen-saver'); w.moveTop(); }
+
+  const attachGuards = (wc) => {
+    const checkRedirect = (event, url) => {
+      if (!url.startsWith('https://127.0.0.1/')) return;
+      event.preventDefault();
+      try {
+        const sp = new URL(url).searchParams;
+        finish({ code: sp.get('code') || '', error: sp.get('error') || '' });
+      } catch (err) {
+        finish({ error: 'invalid-redirect' });
+      }
+    };
+    wc.on('will-navigate', checkRedirect);
+    wc.on('will-redirect', checkRedirect);
+    wc.setWindowOpenHandler(({ url }) => {
+      if (url.startsWith('https://127.0.0.1/')) {
+        try {
+          const sp = new URL(url).searchParams;
+          finish({ code: sp.get('code') || '', error: sp.get('error') || '' });
+        } catch (err) {
+          finish({ error: 'invalid-redirect' });
+        }
+        return { action: 'deny' };
+      }
+      if (!/^https:\/\//i.test(url)) return { action: 'deny' };
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          parent: w,
+          autoHideMenuBar: true,
+          webPreferences: { partition: 'persist:spotify', nodeIntegration: false, contextIsolation: true, sandbox: true }
+        }
+      };
+    });
+    wc.on('did-create-window', (child) => {
+      if (locked) child.setAlwaysOnTop(true, 'screen-saver');
+      attachGuards(child.webContents);
+    });
+  };
+
+  attachGuards(w.webContents);
+  w.on('closed', () => {
+    if (authWindow === w) authWindow = null;
+    if (locked && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setAlwaysOnTop(true, 'screen-saver');
+      mainWindow.focus();
+    }
+    finish({ canceled: true });
+  });
+  w.loadURL(authUrl);
+}));
 
 /* ---------- Eccezione per Spotify / Pear Desktop ----------
    A schermo intero l'orologio sta davanti a tutto. Cliccando il player di Spotify o Pear, l'orologio

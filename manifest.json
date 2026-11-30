@@ -1,10 +1,10 @@
 {
-  "version": "1.12.9",
-  "shellApi": 11,
-  "shellHash": "0665e63b831be7c8702d83134d6ad58e3e9abd91f803e401d27cffe32cc1b95a",
+  "version": "1.12.10",
+  "shellApi": 12,
+  "shellHash": "c903d669cbd89d1b355cb904683885a96d6a72d9419600aeadafb85d17c8eec0",
   "files": {
-    "index.html": "00928981745e92d8ce6a7bffdad66de752385469edddf5c359553ef2a3ed0dd7",
-    "mini.html": "06b9fdbd7a9b28f9f67d54345b02b95878d04bc3a16b0508a96bba87f7e188c0",
-    "screensaver.html": "98c2873f51910550656387f05a15d00600e1649038a8660a60182d198b8ca761"
+    "index.html": "bf1d4b35f2be4582e7735e8ba9086bd1d2ffa86ea37e8c736cff7c5fc3eb4766",
+    "mini.html": "e62a15f025777166425793f5668bbb468d8b8bad4f144bffc41f62177efc5ab0",
+    "screensaver.html": "64efef3ffe033156dea955e462bda57f5a255494999e91c7bb81b1893609d9bd"
   }
 }
