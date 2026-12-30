@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell, net, powerMonitor } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell, net, powerMonitor, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -8,7 +8,7 @@ const { autoUpdater } = require('electron-updater');
 
 /* Versione dell'"involucro" (questo file). Aumentala SOLO se cambi main.js in modo che
    i vecchi index.html/mini.html/screensaver.html non funzionino più: in quel caso serve rifare npm run dist. */
-const SHELL_API = 12; // 12: login Spotify in finestra isolata (nuovo canale IPC spotify-auth)
+const SHELL_API = 12; // 12: login Spotify in finestra isolata (spotify-auth) + pausa 20-20-20 senza uscita anticipata
                      // 11: 20-20-20 automatico (nuovi canali IPC eye-get, eye-toggle, eye-skip; usa powerMonitor)
                      // 10: icone di avvio Spotify/Pear + pillola batteria/Wi-Fi/Bluetooth (nuovi canali IPC apps-running, sys-status, open-quick-settings)
                      // 9: screensaver parte anche con musicPass/focus bloccati (dopo 10 min) + log saver-debug.log
@@ -316,12 +316,12 @@ const EYE_WORK_MS = 20 * 60 * 1000;   // utilizzo dopo cui scatta la pausa
 const EYE_BREAK_S = 20;               // durata della pausa
 const EYE_IDLE_RESET_S = 5 * 60;      // inattività che vale come pausa già fatta
 let eyeDnd = false;                   // "non disturbare" (salvato in settings.json)
-let eyeActiveMs = 0, eyeLast = Date.now(), eyeWins = [], eyeEndTimer = null, eyeOpenAt = 0;
+let eyeActiveMs = 0, eyeLast = Date.now(), eyeWins = [], eyeEndTimer = null, eyeClosing = false;
 
 const EYE_HTML = `<!DOCTYPE html><html lang="it"><head><meta charset="utf-8"><title>Guarda lontano</title>
 <style>
 *{box-sizing:border-box;margin:0}
-html,body{height:100%;overflow:hidden;background:#000;color:#ece8dd;user-select:none;cursor:default;
+html,body{height:100%;overflow:hidden;background:#000;color:#ece8dd;user-select:none;cursor:none;
   font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}
 body{display:flex;align-items:center;justify-content:center}
 #box{display:flex;flex-direction:column;align-items:center;gap:3vh;text-align:center}
@@ -331,36 +331,36 @@ body{display:flex;align-items:center;justify-content:center}
   box-shadow:0 0 0 1px #050505,0 3vh 8vh rgba(0,0,0,.9)}
 h1{font-size:max(22px,4.2vh);font-weight:600}
 p{font-size:max(15px,2.6vh);color:#a8a49a}
-button{margin-top:2vh;font:inherit;font-size:max(14px,2.2vh);font-weight:600;color:#ece8dd;background:#2a2a2a;border:0;
-  border-radius:12px;padding:12px 26px;cursor:pointer}
-button:hover{background:#3a3a3a}
-button:focus-visible{outline:2px solid #ece8dd;outline-offset:2px}
 </style></head><body>
 <div id="box" hidden>
   <div id="num">20</div>
   <h1>Guarda lontano</h1>
   <p>Fissa qualcosa a circa 6 metri</p>
-  <button id="skip" tabindex="-1">Salta</button>
 </div>
 <script>
-const { ipcRenderer } = require('electron');
-const q = new URLSearchParams(location.search), end = +q.get('end'), t0 = Date.now();
+const q = new URLSearchParams(location.search), end = +q.get('end');
 if (q.get('blank') !== '1') {
   document.getElementById('box').hidden = false;
   const num = document.getElementById('num');
   const draw = () => { num.textContent = String(Math.max(0, Math.ceil((end - Date.now()) / 1000))).padStart(2, '0'); };
   draw(); setInterval(draw, 200);
-  const skip = () => { if (Date.now() - t0 > 1500) ipcRenderer.send('eye-skip'); }; /* evita salti involontari mentre scrivi */
-  document.getElementById('skip').onclick = skip;
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') skip(); });
 }
 </script></body></html>`;
 
 function eyeClose(reset) {
   clearTimeout(eyeEndTimer); eyeEndTimer = null;
+  eyeClosing = true;
   const ws = eyeWins; eyeWins = [];
   ws.forEach(w => { if (!w.isDestroyed()) w.close(); });
+  eyeClosing = false;
   if (reset) { eyeActiveMs = 0; eyeLast = Date.now(); }
+  if (ws.length) {
+    if (uniWindow && !uniWindow.isDestroyed() && uniWindow.isVisible() && !uniWindow.isMinimized()) raiseUni();
+    else if (locked && !musicPass && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setAlwaysOnTop(true, 'screen-saver');
+      mainWindow.focus();
+    }
+  }
 }
 function eyeShow() {
   if (eyeWins.length) return;
@@ -368,16 +368,17 @@ function eyeShow() {
   try { fs.writeFileSync(file, EYE_HTML); } catch (e) { return; }
   const end = Date.now() + EYE_BREAK_S * 1000;
   const primary = screen.getPrimaryDisplay().id;
-  eyeOpenAt = Date.now();
+  eyeClosing = false;
   screen.getAllDisplays().forEach(d => {
     const w = new BrowserWindow({
       x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height,
       frame: false, show: false, backgroundColor: '#000', skipTaskbar: true, fullscreen: true,
-      webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false }
+      webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false }
     });
     w.setAlwaysOnTop(true, 'screen-saver');
     w.loadFile(file, { query: { end: String(end), blank: d.id === primary ? '0' : '1' } });
     w.once('ready-to-show', () => { w.show(); w.moveTop(); if (d.id === primary) w.focus(); });
+    w.on('close', (e) => { if (!eyeClosing) e.preventDefault(); });
     w.on('closed', () => { eyeWins = eyeWins.filter(x => x !== w); });
     eyeWins.push(w);
   });
@@ -403,7 +404,6 @@ ipcMain.handle('eye-toggle', () => {
   eyeClose(true);
   return { dnd: eyeDnd };
 });
-ipcMain.on('eye-skip', () => { if (Date.now() - eyeOpenAt > 1500) eyeClose(true); });
 
 let saverWins = []; // finestre dello screensaver aperte dall'app (in modalità /s restano vuote)
 function startScreensaver(embedded) {
@@ -495,23 +495,139 @@ ipcMain.on('force-quit', () => {
   app.quit();
 });
 
-/* ---------- Eccezione per i siti dell'università (*.unimib.it) ----------
+/* ---------- Eccezione per i siti dell'università (*.unimib.it) e risorse consentite ----------
    Un'altra app non può sapere quale sito è aperto in un browser, quindi i siti dell'ateneo (e-learning...)
-   si aprono in una finestra dedicata dell'app, che può navigare SOLO su unimib.it e sui suoi sottodomini.
+   e i link esterni consentiti (Drive, GitHub...) si aprono in una finestra dedicata dell'app.
    Con lo schermo intero protetto la finestra sta davanti all'orologio; chiudendola si torna all'orologio.
-   Il login resta salvato (sessione "persist:unimib"). Se l'accesso passa da un altro dominio
-   (es. un provider di identità esterno), aggiungilo a UNI_EXTRA_HOSTS. */
+   Il login resta salvato (sessione "persist:unimib" + archivio password cifrato locale).
+   Se un link esterno utile viene bloccato, aggiungi il suo dominio a UNI_EXTRA_HOSTS (o in settings.json -> uniExtraHosts). */
 const UNI_HOME = 'https://elearning.unimib.it/';
-const UNI_EXTRA_HOSTS = [];
+const UNI_EXTRA_HOSTS = [
+  // Google Drive / Docs / Login Google
+  'drive.google.com', 'docs.google.com', 'sheets.google.com', 'slides.google.com',
+  'drive.usercontent.google.com', 'accounts.google.com', 'googleusercontent.com', 'gstatic.com', 'googleapis.com',
+  // GitHub
+  'github.com', 'gist.github.com', 'raw.githubusercontent.com', 'githubusercontent.com', 'github.io',
+  // Microsoft SSO / OneDrive / SharePoint
+  'login.microsoftonline.com', 'login.live.com', 'onedrive.live.com', 'sharepoint.com',
+  // Documentazione / risorse didattiche comuni
+  'developer.mozilla.org', 'wikipedia.org', 'arxiv.org', 'doi.org'
+];
 let uniWindow = null;
 function isUniUrl(u) {
   try {
     const x = new URL(u);
     if (x.protocol !== 'https:') return false;
     const h = x.hostname.toLowerCase();
-    return h === 'unimib.it' || h.endsWith('.unimib.it') || UNI_EXTRA_HOSTS.some(d => h === d || h.endsWith('.' + d));
+    if (h === 'unimib.it' || h.endsWith('.unimib.it')) return true;
+    const extra = Array.isArray(readSettings().uniExtraHosts) ? readSettings().uniExtraHosts : [];
+    return UNI_EXTRA_HOSTS.concat(extra).some(d => {
+      const dom = String(d || '').trim().toLowerCase();
+      return dom && (h === dom || h.endsWith('.' + dom));
+    });
   } catch (e) { return false; }
 }
+
+/* ---------- Archivio password cifrato locale (safeStorage) per la finestra UniMiB ---------- */
+const uniVaultFile = () => path.join(app.getPath('userData'), 'uni-vault.json');
+function readUniVault() {
+  try {
+    const v = JSON.parse(fs.readFileSync(uniVaultFile(), 'utf8'));
+    return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+  } catch (e) { return {}; }
+}
+function writeUniVault(data) {
+  try { fs.writeFileSync(uniVaultFile(), JSON.stringify(data, null, 2)); return true; } catch (e) { return false; }
+}
+function getUniCred(origin) {
+  if (!origin || !safeStorage.isEncryptionAvailable()) return null;
+  const entry = readUniVault()[origin];
+  if (!entry || !entry.enc) return null;
+  try {
+    const plain = safeStorage.decryptString(Buffer.from(entry.enc, 'base64'));
+    const parsed = JSON.parse(plain);
+    if (parsed && typeof parsed.pass === 'string') return { user: String(parsed.user || ''), pass: parsed.pass };
+  } catch (e) {}
+  return null;
+}
+function saveUniCred(origin, user, pass) {
+  if (!origin || !pass || !safeStorage.isEncryptionAvailable()) return false;
+  try {
+    const enc = safeStorage.encryptString(JSON.stringify({ user: String(user || ''), pass: String(pass) })).toString('base64');
+    const all = readUniVault();
+    all[origin] = { enc, updatedAt: Date.now() };
+    const ok = writeUniVault(all);
+    if (ok) refreshUniMenu();
+    return ok;
+  } catch (e) { return false; }
+}
+function deleteUniCred(origin) {
+  const all = readUniVault();
+  if (!all[origin]) return false;
+  delete all[origin];
+  const ok = writeUniVault(all);
+  if (ok) refreshUniMenu();
+  return ok;
+}
+
+let uniPending = null, uniPendingTimer = null, uniPendingUser = null;
+function clearUniPending() {
+  clearTimeout(uniPendingTimer);
+  uniPendingTimer = null;
+  uniPending = null;
+}
+function uniSenderOrigin(e) {
+  if (!uniWindow || uniWindow.isDestroyed() || e.sender !== uniWindow.webContents) return null;
+  const u = (e.senderFrame && e.senderFrame.url) || '';
+  if (!isUniUrl(u)) return null;
+  try { return new URL(u).origin; } catch (err) { return null; }
+}
+function sendUniVaultPrompt() {
+  if (!uniPending || !uniWindow || uniWindow.isDestroyed()) return;
+  if (Date.now() - uniPending.at > 30000) { clearUniPending(); return; }
+  uniWindow.webContents.send('uni-vault-prompt', {
+    host: uniPending.host,
+    user: uniPending.user,
+    hasExisting: uniPending.hasExisting
+  });
+}
+
+ipcMain.handle('uni-vault-get', (e) => {
+  const origin = uniSenderOrigin(e);
+  return origin ? getUniCred(origin) : null;
+});
+ipcMain.on('uni-vault-pending-user', (e, user) => {
+  const origin = uniSenderOrigin(e);
+  if (!origin || typeof user !== 'string' || !user.trim()) return;
+  uniPendingUser = { origin, user: user.trim(), at: Date.now() };
+});
+ipcMain.on('uni-vault-pending', (e, payload) => {
+  const origin = uniSenderOrigin(e);
+  if (!origin || !payload || typeof payload.pass !== 'string' || !payload.pass) return;
+  if (!safeStorage.isEncryptionAvailable()) return;
+  let user = typeof payload.user === 'string' ? payload.user.trim() : '';
+  if (!user && uniPendingUser && uniPendingUser.origin === origin && Date.now() - uniPendingUser.at < 120000) {
+    user = uniPendingUser.user;
+  }
+  uniPendingUser = null;
+  const cur = getUniCred(origin);
+  if (cur && cur.user === user && cur.pass === payload.pass) { clearUniPending(); return; }
+  let host = origin;
+  try { host = new URL(origin).host; } catch (err) {}
+  uniPending = { origin, host, user, pass: payload.pass, hasExisting: !!cur, at: Date.now() };
+  clearTimeout(uniPendingTimer);
+  uniPendingTimer = setTimeout(() => sendUniVaultPrompt(), 1200);
+});
+ipcMain.handle('uni-vault-save', (e) => {
+  const origin = uniSenderOrigin(e);
+  if (!origin || !uniPending) return { ok: false };
+  const ok = saveUniCred(uniPending.origin, uniPending.user, uniPending.pass);
+  clearUniPending();
+  return { ok };
+});
+ipcMain.on('uni-vault-discard', (e) => {
+  if (uniSenderOrigin(e)) clearUniPending();
+});
 let refreshUniMenu = () => {}; // ricostruisce il menu della finestra UniMiB (impostata in openUni)
 /* Il mini e la finestra UniMiB stanno entrambi al livello più alto: in quel livello vince chi è stato
    portato davanti per ultimo, e la finestra UniMiB (che prende il focus) copriva il mini.
@@ -533,7 +649,11 @@ function openUni() {
   if (uniWindow && !uniWindow.isDestroyed()) { raiseUni(); return; }
   const w = new BrowserWindow({
     width: 1280, height: 860, autoHideMenuBar: false, title: 'UniMiB',
-    webPreferences: { partition: 'persist:unimib', nodeIntegration: false, contextIsolation: true, sandbox: true }
+    webPreferences: {
+      partition: 'persist:unimib',
+      preload: path.join(__dirname, 'uni-preload.js'),
+      nodeIntegration: false, contextIsolation: true, sandbox: true
+    }
   });
   uniWindow = w;
   const wc = w.webContents;
@@ -542,11 +662,28 @@ function openUni() {
   w.on('focus', keepMiniOnTop);
   w.on('show', keepMiniOnTop);
   w.on('restore', keepMiniOnTop);
-  // link che si aprono in una nuova scheda: restano nella stessa finestra se sono dell'ateneo, altrimenti niente
-  wc.setWindowOpenHandler(({ url }) => { if (isUniUrl(url)) wc.loadURL(url); return { action: 'deny' }; });
-  const guard = (event, url) => { if (!isUniUrl(url)) event.preventDefault(); };
+  let blockTitleTimer = null;
+  const notifyBlocked = (url) => {
+    try {
+      const x = new URL(url);
+      if (x.protocol !== 'http:' && x.protocol !== 'https:') return;
+      const baseTitle = wc.getTitle() || 'UniMiB';
+      w.setTitle('Dominio bloccato: ' + x.hostname);
+      clearTimeout(blockTitleTimer);
+      blockTitleTimer = setTimeout(() => { if (!w.isDestroyed()) w.setTitle(wc.getTitle() || baseTitle); }, 3500);
+    } catch (e) {}
+  };
+  // link che si aprono in una nuova scheda: restano nella stessa finestra se consentiti, altrimenti bloccati
+  wc.setWindowOpenHandler(({ url }) => { if (isUniUrl(url)) wc.loadURL(url); else notifyBlocked(url); return { action: 'deny' }; });
+  const guard = (event, url, _inPlace, isMainFrame) => { if (!isUniUrl(url)) { event.preventDefault(); if (isMainFrame !== false) notifyBlocked(url); } };
   wc.on('will-navigate', guard);
   wc.on('will-redirect', guard);
+  wc.on('did-finish-load', () => {
+    if (uniPending) {
+      clearTimeout(uniPendingTimer);
+      uniPendingTimer = setTimeout(() => sendUniVaultPrompt(), 250);
+    }
+  });
   // Niente barra del browser: indietro / avanti / ricarica con tastiera e tasti laterali del mouse
   const hist = wc.navigationHistory;
   const goBack = () => { if (hist ? hist.canGoBack() : wc.canGoBack()) { hist ? hist.goBack() : wc.goBack(); } };
@@ -588,12 +725,29 @@ function openUni() {
       sub.push({ label: 'Chiudi mini', click: closeMini });
     }
     tpl.push({ label: '\u25A3 Mini', submenu: sub });
+    const pwSub = [{ label: 'Compila nella pagina', click: () => wc.send('uni-vault-fill') }];
+    const savedOrigins = Object.keys(readUniVault());
+    if (savedOrigins.length) {
+      pwSub.push({ type: 'separator' });
+      savedOrigins.forEach(orig => {
+        const cred = getUniCred(orig);
+        let label = orig.replace(/^https:\/\//, '');
+        if (cred && cred.user) label += ' (' + cred.user + ')';
+        pwSub.push({ label: 'Elimina ' + esc(label), click: () => deleteUniCred(orig) });
+      });
+    } else {
+      pwSub.push({ label: 'Nessuna password salvata', enabled: false });
+    }
+    tpl.push({ label: 'Password', submenu: pwSub });
     w.setMenu(Menu.buildFromTemplate(tpl));
     w.setMenuBarVisibility(true);
   };
   refreshUniMenu = () => { if (!w.isDestroyed()) buildMenu(); };
   buildMenu();
   w.on('closed', () => {
+    clearTimeout(blockTitleTimer);
+    clearUniPending();
+    uniPendingUser = null;
     uniWindow = null;
     refreshUniMenu = () => {};
     if (miniWindow && !miniWindow.isDestroyed() && !miniWindow.isVisible()) miniWindow.showInactive();

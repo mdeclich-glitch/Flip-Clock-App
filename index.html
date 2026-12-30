@@ -413,8 +413,8 @@ body.ui .cpal.open{pointer-events:auto}
     <span class="rsep" id="rsep"></span>
     <button class="rb" id="spconn" data-tip="Collega Spotify" aria-label="Collega Spotify"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0"/><path d="M8 11.973c2.5 -1.473 5.5 -.973 7.5 .527"/><path d="M9 15c1.5 -1 4 -1 5 .5"/><path d="M7 9c2 -1 6 -2 10 .5"/></svg></button>
     <button class="rb" id="ytconn" hidden></button>
-    <button class="rb" id="lnsp" data-tip="Apri Spotify" aria-label="Apri Spotify" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0"/><path d="M8 11.973c2.5 -1.473 5.5 -.973 7.5 .527"/><path d="M9 15c1.5 -1 4 -1 5 .5"/><path d="M7 9c2 -1 6 -2 10 .5"/></svg></button>
-    <button class="rb" id="lnpe" data-tip="Apri YouTube Music (Pear)" aria-label="Apri YouTube Music (Pear Desktop)" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5.2"/><path class="fl" d="M10.7 9.7v4.6l3.9 -2.3z"/></svg></button>
+    <button class="rb" id="lnsp" data-tip="Apri Spotify" aria-label="Apri Spotify"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0"/><path d="M8 11.973c2.5 -1.473 5.5 -.973 7.5 .527"/><path d="M9 15c1.5 -1 4 -1 5 .5"/><path d="M7 9c2 -1 6 -2 10 .5"/></svg></button>
+    <button class="rb" id="lnpe" data-tip="Apri YouTube Music (Pear)" aria-label="Apri YouTube Music (Pear Desktop)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5.2"/><path class="fl" d="M10.7 9.7v4.6l3.9 -2.3z"/></svg></button>
     <button class="rb" id="upd" data-tip="Riavvia per aggiornare" aria-label="Riavvia per aggiornare" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/></svg></button>
   </nav>
 </div>
@@ -1257,18 +1257,12 @@ body.ui .cpal.open{pointer-events:auto}
     if (!playing && (pollN++ % 3)) return;                  /* niente in riproduzione: ogni 15 s invece che ogni 5 */
     pollSp(); pollYt(); pollPe();
   }, 5000);
-  /* ---------- Icone di avvio Spotify / Pear: compaiono solo se l'app è chiusa ---------- */
+  /* ---------- Icone di avvio Spotify / Pear: sempre visibili per aprirli o portarli davanti ---------- */
   var dockEl = document.getElementById('dock'), sysEl = document.getElementById('sys');
   var lnSp = document.getElementById('lnsp'), lnPe = document.getElementById('lnpe');
-  var appsUp = null, appsKnown = false, appsAt = 0;
+  var appsUp = null, appsAt = 0;
   function updDock(){
     dockEl.hidden = sysEl.hidden;
-  }
-  function drawLaunch(){
-    if (!appsKnown) return;
-    lnSp.hidden = !!(appsUp && appsUp.spotify);
-    lnPe.hidden = !!(appsUp && appsUp.pear);
-    sepUpd(); updDock();
   }
   function sepUpd(){ /* separatore della colonna: visibile solo se sotto c'è almeno un pulsante */
     var g = function(i){ return document.getElementById(i); };
@@ -1277,8 +1271,8 @@ body.ui .cpal.open{pointer-events:auto}
   }
   function pollApps(){
     appsAt = Date.now();
-    ipcRenderer.invoke('apps-running').then(function(r){ appsUp = r || null; appsKnown = true; drawLaunch(); })
-      .catch(function(){ appsUp = null; appsKnown = true; drawLaunch(); });
+    ipcRenderer.invoke('apps-running').then(function(r){ appsUp = r || null; })
+      .catch(function(){ appsUp = null; });
   }
   function afterLaunch(){ setTimeout(pollApps, 2000); setTimeout(pollApps, 5000); }
   lnSp.onclick = function(e){
