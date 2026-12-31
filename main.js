@@ -406,6 +406,7 @@ ipcMain.handle('eye-toggle', () => {
 });
 
 let saverWins = []; // finestre dello screensaver aperte dall'app (in modalità /s restano vuote)
+let saverRestoreFocus = false; // vero se all'avvio dello screensaver l'orologio era visibile e in primo piano
 function startScreensaver(embedded) {
   const primary = screen.getPrimaryDisplay().id;
   const s = readSettings();
@@ -422,7 +423,7 @@ function startScreensaver(embedded) {
     w.once('ready-to-show', () => {
       w.show();
       w.moveTop(); // sopra a tutto, anche a una finestra UniMiB rimasta al livello più alto
-      if (embedded && d.id === primary) w.focus(); // serve il focus perché i tasti chiudano lo screensaver
+      if (d.id === primary) w.focus(); // serve il focus perché i tasti chiudano lo screensaver (anche in modalità /s)
     });
     if (embedded) {
       saverWins.push(w);
@@ -434,25 +435,26 @@ function closeSaverWindows() {
   const ws = saverWins; saverWins = [];
   ws.forEach(w => { if (!w.isDestroyed()) w.close(); });
 }
-/* Chiusura: in modalità /s (screensaver di Windows) chiude tutto; avviato dall'app torna all'orologio */
+/* Chiusura: in modalità /s (screensaver di Windows) chiude tutto; avviato dall'app torna allo stato precedente */
 ipcMain.on('close-screensaver', () => {
   if (MODE === 'saver') { app.quit(); return; }
   closeSaverWindows();
+  const restoreFocus = saverRestoreFocus;
+  saverRestoreFocus = false;
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('saver-closed');
-    if (locked) mainWindow.setAlwaysOnTop(true, 'screen-saver');
-    mainWindow.focus();
+    if (locked && !musicPass) mainWindow.setAlwaysOnTop(true, 'screen-saver');
+    if (locked || restoreFocus) mainWindow.focus();
   }
 });
 /* Inattività nell'app: l'orologio chiede lo screensaver. Risposte: true = avviato, 'skip' = non ora (riprova),
    false = non disponibile (l'orologio ripiega sullo schermo nero).
-   Parte solo se l'orologio è in primo piano e in uso: con altre app davanti (musica, e-learning, mini orologio...)
-   uno screensaver sopra a tutto darebbe fastidio. */
-/* Se i rinvii ('skip') per colpa di focus o passaggio musica durano più di SAVER_FORCE_MS, lo screensaver parte
-   comunque: tipico caso, Pear/Spotify minimizzato o chiuso nella tray che lascia l'orologio senza focus
-   o con musicPass bloccato. Il mini orologio, e UniMiB solo se è in uso (col focus), restano invece un motivo valido per non partire. */
-const SAVER_FORCE_MS = 10 * 60 * 1000;
-let saverSkipSince = 0, saverSkipLast = 0, saverLogLast = '', saverLogAt = 0;
+   - Se l'orologio è in primo piano e in uso, parte dopo l'inattività interna (5 min).
+   - Se l'app è minimizzata, nascosta, senza focus o con musicPass attivo, parte solo quando tutto il PC è inattivo
+     da almeno SAVER_IDLE_S secondi (powerMonitor.getSystemIdleTime), evitando di comparire mentre usi altre app.
+   - Il mini orologio e UniMiB attiva (visibile, non minimizzata e col focus) restano esclusi. */
+const SAVER_IDLE_S = 5 * 60;
+let saverLogLast = '', saverLogAt = 0;
 /* Diagnostica: scrive in userData/saver-debug.log perché lo screensaver non parte (una riga a ogni cambio di motivo, o ogni 60 s) */
 function saverLog(why) {
   try {
@@ -466,24 +468,25 @@ ipcMain.handle('start-saver', () => {
   if (MODE !== 'app') return false;
   if (saverWins.length) { saverLog('gia-aperto'); return true; }
   if (!mainWindow || mainWindow.isDestroyed()) { saverLog('SKIP finestra principale assente'); return 'skip'; }
-  if (!mainWindow.isVisible()) { saverLog('SKIP finestra principale non visibile'); return 'skip'; }
-  if (mainWindow.isMinimized()) { saverLog('SKIP finestra principale minimizzata'); return 'skip'; }
   if (miniWindow && !miniWindow.isDestroyed()) { saverLog('SKIP mini orologio aperto'); return 'skip'; }
   /* UniMiB blocca lo screensaver solo se la stai usando: visibile, non minimizzata e col focus (anche per una lezione
      in video, dove non ci sono input). Se è aperta ma in secondo piano o minimizzata, non è un motivo per non partire. */
   const uniOpen = !!(uniWindow && !uniWindow.isDestroyed());
   if (uniOpen && uniWindow.isVisible() && !uniWindow.isMinimized() && uniWindow.isFocused()) { saverLog('SKIP finestra UniMiB in uso (col focus)'); return 'skip'; }
-  if (musicPass || !mainWindow.isFocused()) {
-    const now = Date.now();
-    if (now - saverSkipLast > 30000) saverSkipSince = now; // pausa nelle richieste = nuova serie di rinvii
-    saverSkipLast = now;
-    const w = Math.round((now - saverSkipSince) / 1000);
-    if (now - saverSkipSince < SAVER_FORCE_MS) { saverLog('SKIP musicPass=' + musicPass + ' focus=' + mainWindow.isFocused() + ' da ' + w + ' s'); return 'skip'; }
-    saverLog('FORZATO dopo ' + w + ' s (musicPass=' + musicPass + ' focus=' + mainWindow.isFocused() + ')');
-    endMusicPass(); // azzera musicPass (e rimette l'orologio davanti se è a schermo intero protetto)
+
+  const minimizedOrHidden = mainWindow.isMinimized() || !mainWindow.isVisible();
+  const unfocused = musicPass || !mainWindow.isFocused();
+  if (minimizedOrHidden || unfocused) {
+    const idleS = powerMonitor.getSystemIdleTime();
+    if (idleS < SAVER_IDLE_S) {
+      saverLog('SKIP PC attivo (' + (minimizedOrHidden ? 'finestra minimizzata/nascosta' : 'altro programma davanti') + ')');
+      return 'skip';
+    }
+    if (musicPass && !minimizedOrHidden) endMusicPass();
   }
-  saverSkipSince = saverSkipLast = 0;
-  saverLog('AVVIO screensaver' + (uniOpen ? ' (UniMiB aperta in secondo piano)' : ''));
+
+  saverRestoreFocus = !minimizedOrHidden && mainWindow.isFocused();
+  saverLog('AVVIO screensaver' + (minimizedOrHidden ? ' (da finestra minimizzata)' : (uniOpen ? ' (UniMiB aperta in secondo piano)' : '')));
   startScreensaver(true);
   return true;
 });
