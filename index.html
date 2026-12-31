@@ -87,6 +87,8 @@ body.ui .hint{opacity:1}
 button.ic{width:38px;height:38px;padding:0;border:0;background:transparent;border-radius:10px;display:grid;place-items:center;color:#fff}
 button.ic:hover{background:#242424}
 button.ic svg{width:20px;height:20px;fill:currentColor}
+button.ic.disc{color:#777}
+button.ic.disc:hover{color:#fff}
 .np{max-width:80vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;
   font-size:max(12px,calc(var(--h)*.055));color:#777;min-height:1.3em}
 .b2{bottom:calc(env(safe-area-inset-bottom,0px) + 70px)}
@@ -372,6 +374,7 @@ body.ui .cpal.open{pointer-events:auto}
       <button class="ic" id="spprev" aria-label="Brano precedente"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
       <button class="ic" id="spplay" aria-label="Play o pausa"><svg viewBox="0 0 24 24"><path id="pp" d="M8 5v14l11-7z"/></svg></button>
       <button class="ic" id="spnext" aria-label="Brano successivo"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+      <button class="ic disc" id="spoff" title="Scollega" aria-label="Scollega sorgente" hidden><svg viewBox="0 0 24 24"><path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/></svg></button>
     </div>
     <div class="seek" id="seek" hidden>
       <span id="tcur">0:00</span>
@@ -564,7 +567,10 @@ body.ui .cpal.open{pointer-events:auto}
     dplate.appendChild(b); dplate.appendChild(document.createElement('br'));
     dplate.appendChild(document.createTextNode(o.day + ' ' + abbr(o.month)));
   }
-  function secLoop(){ drumTick(); drawDate(); setTimeout(secLoop, 1000 - Date.now() % 1000 + 5); }
+  function secLoop(){
+    if (!isQuiet()){ drumTick(); drawDate(); }
+    setTimeout(secLoop, 1000 - Date.now() % 1000 + 5);
+  }
   secLoop();
 
   function parts(){
@@ -876,8 +882,9 @@ body.ui .cpal.open{pointer-events:auto}
   var redirect = "https://127.0.0.1/";
   var dlg = document.getElementById('dlg');
   var btns = ['spprev','spplay','spnext'].map(function(i){ return document.getElementById(i); });
+  var spOff = document.getElementById('spoff');
   var spconn = document.getElementById('spconn'), ytconn = document.getElementById('ytconn');
-  function mk(label){ return {label: label, on: false, playing: false, title: '', artist: '', img: '', note: '', since: 0, last: 0, uri: '', pos: 0, dur: 0, posAt: 0, lastRaw: -1}; }
+  function mk(label){ return {label: label, on: false, playing: false, title: '', artist: '', img: '', note: '', remote: '', since: 0, last: 0, uri: '', pos: 0, dur: 0, posAt: 0, lastRaw: -1}; }
   var sp = mk('Spotify'), yt = mk('YouTube Music'), pe = mk('Pear Desktop');
   sp.on = !!LS.get('sp_rt'); yt.on = !!LS.get('yt_tok'); pe.on = LS.get('pe_on') === '1';
   var gnote = '', gt = 0;
@@ -901,8 +908,13 @@ body.ui .cpal.open{pointer-events:auto}
     if (img){ c.src = img; c.hidden = false; } else { c.hidden = true; c.removeAttribute('src'); }
     document.getElementById('player').hidden = !t;
     document.getElementById('pp').setAttribute('d', a && a.playing ? PAUSE : PLAY);
-    var any = sp.on || yt.on || pe.on;
-    btns.forEach(function(b){ b.hidden = !any; });
+    var showPlayback = !!(a && !a.remote) && !gnote;
+    btns.forEach(function(b){ b.hidden = !showPlayback; });
+    spOff.hidden = !(a && !gnote);
+    if (a){
+      spOff.title = 'Scollega ' + a.label;
+      spOff.setAttribute('aria-label', 'Scollega ' + a.label);
+    }
     spconn.hidden = sp.on; ytconn.hidden = true;
     sepUpd();
     drawSeek();
@@ -911,7 +923,7 @@ body.ui .cpal.open{pointer-events:auto}
     gnote = t; render(); clearTimeout(gt);
     gt = setTimeout(function(){ gnote = ''; render(); }, 7000);
   }
-  function setSrc(src, st, note){
+  function setSrc(src, st, note, remote){
     var now = Date.now(), p = !!(st && st.playing);
     var wasPlaying = src.playing;
     var estimated = curPos(src);              /* stima calcolata PRIMA di cambiare stato */
@@ -924,6 +936,7 @@ body.ui .cpal.open{pointer-events:auto}
     src.artist = st ? st.artist : '';
     src.img = st ? st.img : '';
     src.uri = st ? (st.uri || '') : '';
+    src.remote = remote || '';
 
     var newPos = st && st.pos ? st.pos : 0;
     var newDur = st && st.dur ? st.dur : 0;
@@ -1010,13 +1023,21 @@ body.ui .cpal.open{pointer-events:auto}
     if (SPOTIFY_DEVICE) return (dv.name || '').toLowerCase() === SPOTIFY_DEVICE.toLowerCase();
     return dv.type === 'Computer';
   }
-  function pollSp(){
+  function pollSp(retried){
     if (!sp.on) return;
     spApi('').then(function(r){
+      if (r.status === 401 && !retried){
+        LS.del('sp_at'); LS.del('sp_exp');
+        return pollSp(true);
+      }
       if (r.status === 204){ setSrc(sp, null, 'Spotify: apri l’app su un dispositivo e avvia un brano'); return; }
       if (!r.ok) throw new Error(String(r.status));
       return r.json().then(function(d){
-        if (!isLocalDevice(d.device)){ setSrc(sp, null, ''); return; }
+        if (!isLocalDevice(d.device)){
+          var dev = (d.device && d.device.name) ? d.device.name : 'un altro dispositivo';
+          setSrc(sp, null, 'Spotify ' + (d.is_playing ? 'attivo' : 'in pausa') + ' su ' + dev, dev);
+          return;
+        }
         var it = d.item, im = (it && it.album && it.album.images) || [];
         setSrc(sp, {
           playing: !!d.is_playing, title: it ? it.name : '',
@@ -1169,6 +1190,19 @@ body.ui .cpal.open{pointer-events:auto}
   on(btns[0], function(){ ctl('prev'); });
   on(btns[1], function(){ ctl('toggle'); });
   on(btns[2], function(){ ctl('next'); });
+  on(spOff, function(){
+    var a = pick(); if (!a) return;
+    if (a === sp){
+      ['sp_at','sp_rt','sp_exp','sp_v'].forEach(function(k){ LS.del(k); });
+      sp.on = false; setSrc(sp, null, ''); msg('Spotify scollegato');
+    } else if (a === pe){
+      ['pe_tok','pe_on'].forEach(function(k){ LS.del(k); });
+      pe.on = false; peAuto = true; setSrc(pe, null, ''); msg('Pear Desktop scollegato');
+    } else if (a === yt){
+      LS.del('yt_tok');
+      yt.on = false; setSrc(yt, null, ''); msg('YouTube Music scollegato');
+    }
+  });
   on(ytconn, ytConnect);
   on(spconn, function(){
     document.getElementById('ruri').textContent = redirect;
@@ -1236,7 +1270,8 @@ body.ui .cpal.open{pointer-events:auto}
   function launchPear(){
     return ipcRenderer.invoke('launch-pear').then(function(r){
       if (r && r.ok) return true;
-      msg(r && r.error === 'not-found' ? 'Pear Desktop: eseguibile non trovato, controlla il percorso in main.js' : 'Pear Desktop: impossibile avviarlo');
+      if (r && r.canceled) return false;
+      msg(r && r.error === 'not-found' ? 'Pear Desktop: eseguibile non trovato' : 'Pear Desktop: impossibile avviarlo');
       return false;
     }).catch(function(){ msg('Pear Desktop: impossibile avviarlo'); return false; });
   }
@@ -1526,11 +1561,14 @@ body.ui .cpal.open{pointer-events:auto}
   function renderA(){
     aList.innerHTML = '';
     if (!alarms.length){ aList.appendChild(emptyLi('Nessuna sveglia')); return; }
+    var now = Date.now();
     alarms.forEach(function(a){
-      var li = document.createElement('li'); if (!a.on) li.className = 'off';
+      var snoozed = a.snooze > now;
+      var li = document.createElement('li'); if (!a.on && !snoozed) li.className = 'off';
       var info = document.createElement('div'); info.className = 'pinfo'; info.style.cursor = 'pointer'; info.title = 'Modifica';
       var tm = document.createElement('div'); tm.className = 'ptime'; tm.textContent = a.time;
-      var sb = document.createElement('div'); sb.className = 'psub'; sb.textContent = (a.label ? a.label + ' \u00b7 ' : '') + daysText(a);
+      var sb = document.createElement('div'); sb.className = 'psub';
+      sb.textContent = (a.label ? a.label + ' \u00b7 ' : '') + daysText(a) + (snoozed ? ' \u00b7 posticipata' : '');
       info.appendChild(tm); info.appendChild(sb);
       info.onclick = function(e){
         e.stopPropagation();
@@ -1541,7 +1579,10 @@ body.ui .cpal.open{pointer-events:auto}
       sw.setAttribute('aria-checked', String(a.on)); sw.setAttribute('aria-label', 'Sveglia ' + a.time + (a.on ? ' attiva' : ' spenta'));
       sw.onclick = function(e){ e.stopPropagation(); a.on = !a.on; a.snooze = 0; if (a.on) ensureAudio(); saveA(); renderA(); tickTA(); };
       li.appendChild(info); li.appendChild(sw);
-      li.appendChild(ib(IC.del, 'Elimina', function(){ alarms.splice(alarms.indexOf(a), 1); saveA(); renderA(); tickTA(); }));
+      li.appendChild(ib(IC.del, 'Elimina', function(){
+        if (editId === a.id) resetAForm();
+        alarms.splice(alarms.indexOf(a), 1); saveA(); renderA(); tickTA();
+      }));
       aList.appendChild(li);
     });
   }
@@ -1616,6 +1657,7 @@ body.ui .cpal.open{pointer-events:auto}
   function checkAlarms(now){
     var abs = absMin(zoned()), ch = false;
     if (!lastAbs) lastAbs = abs;
+    if (abs < lastAbs - 65){ lastAbs = abs; LS.set('ft_last', String(lastAbs)); } /* orologio di sistema spostato indietro */
     if (abs - lastAbs > 5) lastAbs = abs - 5;
     alarms.forEach(function(a){
       if (a.snooze && now >= a.snooze){ a.snooze = 0; ch = true; fireAlarm(a); }
@@ -1650,12 +1692,23 @@ body.ui .cpal.open{pointer-events:auto}
     });
     return best ? {a: best, min: bestMin} : null;
   }
+  function fmtSnooze(ts){
+    try {
+      return new Intl.DateTimeFormat('en-GB', {timeZone: tz || undefined, hourCycle: 'h23', hour: '2-digit', minute: '2-digit'}).format(new Date(ts));
+    } catch(e){
+      var d = new Date(ts);
+      return pad(d.getHours()) + ':' + pad(d.getMinutes());
+    }
+  }
   function renderChips(){
     var items = [];
     var pr = primaryTimer();
     timers.forEach(function(t){ if (t === pr) return; items.push([tName(t) + (t.run ? '' : ' (pausa)'), fmtHMS(tLeft(t))]); });
-    var nx = nextAlarm(absMin(zoned()));
-    if (nx && nx.min <= 24 * 60) items.push(['Sveglia', nx.a.time]);
+    var now = Date.now(), nx = nextAlarm(absMin(zoned()));
+    var sn = alarms.filter(function(a){ return a.snooze > now; }).sort(function(a, b){ return a.snooze - b.snooze; })[0];
+    var snMin = sn ? Math.ceil((sn.snooze - now) / 60000) : 1e9;
+    if (sn && (!nx || snMin <= nx.min)) items.push(['Sveglia', fmtSnooze(sn.snooze)]);
+    else if (nx && nx.min <= 24 * 60) items.push(['Sveglia', nx.a.time]);
     var sig = items.map(function(i){ return i[0] + '|' + i[1]; }).join('~');
     if (sig === chipSig) return;
     chipSig = sig; chipsEl.innerHTML = '';
@@ -1744,7 +1797,7 @@ body.ui .cpal.open{pointer-events:auto}
   var blackout = document.getElementById('blackout'), lastAct = Date.now(), saverOn = false, saverAsk = false;
   /* Al risveglio: ridisegna subito tutto e riporta i dati aggiornati */
   function resumeUi(){
-    try { tick(); draw(); drawSeek(); pixelShift(); drawCT(); renderChips(); if (panel.open) updT(); } catch(e){}
+    try { drumTick(); drawDate(); tick(); draw(); drawSeek(); pixelShift(); drawCT(); renderChips(); if (panel.open) updT(); } catch(e){}
     pollSp(); pollYt(); pollPe();
     if (Date.now() - appsAt > 5000) pollApps();
     if (Date.now() - sysAt > 2 * 60000) pollSys(false);

@@ -421,6 +421,11 @@ function startScreensaver(embedded) {
       query: { blank: d.id === primary ? '0' : '1', h24: s.h24 === false ? '0' : '1', embedded: embedded ? '1' : '0' }
     });
     w.once('ready-to-show', () => {
+      if (embedded && powerMonitor.getSystemIdleTime() < 5) {
+        closeSaverWindows();
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('saver-closed');
+        return;
+      }
       w.show();
       w.moveTop(); // sopra a tutto, anche a una finestra UniMiB rimasta al livello più alto
       if (d.id === primary) w.focus(); // serve il focus perché i tasti chiudano lo screensaver (anche in modalità /s)
@@ -476,17 +481,15 @@ ipcMain.handle('start-saver', () => {
 
   const minimizedOrHidden = mainWindow.isMinimized() || !mainWindow.isVisible();
   const unfocused = musicPass || !mainWindow.isFocused();
-  if (minimizedOrHidden || unfocused) {
-    const idleS = powerMonitor.getSystemIdleTime();
-    if (idleS < SAVER_IDLE_S) {
-      saverLog('SKIP PC attivo (' + (minimizedOrHidden ? 'finestra minimizzata/nascosta' : 'altro programma davanti') + ')');
-      return 'skip';
-    }
-    if (musicPass && !minimizedOrHidden) endMusicPass();
+  const idleS = powerMonitor.getSystemIdleTime();
+  if (idleS < SAVER_IDLE_S) {
+    saverLog('SKIP PC attivo (' + (minimizedOrHidden ? 'finestra minimizzata/nascosta' : (unfocused ? 'altro programma davanti' : 'input recente')) + ')');
+    return 'skip';
   }
+  if (musicPass && !minimizedOrHidden) endMusicPass();
 
   saverRestoreFocus = !minimizedOrHidden && mainWindow.isFocused();
-  saverLog('AVVIO screensaver' + (minimizedOrHidden ? ' (da finestra minimizzata)' : (uniOpen ? ' (UniMiB aperta in secondo piano)' : '')));
+  saverLog('AVVIO screensaver (idle=' + idleS + 's' + (minimizedOrHidden ? ', finestra minimizzata' : (uniOpen ? ', UniMiB in secondo piano' : '')) + ')');
   startScreensaver(true);
   return true;
 });
@@ -752,6 +755,7 @@ function openUni() {
     clearUniPending();
     uniPendingUser = null;
     uniWindow = null;
+    miniKeepLock = false;
     refreshUniMenu = () => {};
     if (miniWindow && !miniWindow.isDestroyed() && !miniWindow.isVisible()) miniWindow.showInactive();
     if (locked && mainWindow && !mainWindow.isDestroyed()) { mainWindow.setAlwaysOnTop(true, 'screen-saver'); mainWindow.focus(); }
@@ -1124,7 +1128,8 @@ ipcMain.handle('launch-pear', async () => {
       properties: ['openFile'],
       filters: [{ name: 'Applicazioni', extensions: ['exe'] }]
     });
-    if (r.canceled || !r.filePaths[0]) return { ok: false, error: 'not-found' };
+    if (r.canceled) return { ok: false, canceled: true };
+    if (!r.filePaths[0]) return { ok: false, error: 'not-found' };
     exe = r.filePaths[0];
     try {
       fs.writeFileSync(settingsFile(), JSON.stringify(Object.assign(readSettings(), { pearPath: exe })));
@@ -1161,6 +1166,7 @@ app.whenReady().then(() => {
 
   createWindow();
   startEyeWatch();
+  powerMonitor.on('shutdown', () => { isForceClosing = true; app.quit(); });
   setTimeout(checkLiveUpdate, 8000);
   setInterval(checkLiveUpdate, 6 * 60 * 60 * 1000);
   setTimeout(checkShellUpdate, 15000);
@@ -1173,6 +1179,7 @@ app.whenReady().then(() => {
   });
 });
 
+app.on('before-quit', () => { isForceClosing = true; });
 app.on('will-quit', stopFgWatcher);
 
 app.on('window-all-closed', () => {
