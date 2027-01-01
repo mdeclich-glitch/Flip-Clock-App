@@ -256,7 +256,14 @@ body.ui .cpal.open{pointer-events:auto}
   color:#bdb9ae;background:#141414;border:1px solid #2a2a2a;padding:6px 10px;border-radius:8px;opacity:0;pointer-events:none;transition:opacity .15s;z-index:30}
 .sg:hover .tip,.sg:focus-visible .tip{opacity:1}
 /* --- Posizione nel brano --- */
-.player{flex-wrap:wrap}
+.player{flex-wrap:wrap;position:relative}
+.vol{position:absolute;left:calc(100% + 8px);top:50%;transform:translateY(-50%);display:flex;flex-direction:column;align-items:center;gap:8px;
+  padding:12px 8px 8px;background:var(--card);border:1px solid #2a2a2a;border-radius:999px;cursor:default}
+.vol[hidden]{display:none}
+.vol input{writing-mode:vertical-lr;direction:rtl;width:22px;height:96px;margin:0;accent-color:#ece8dd;cursor:pointer}
+.vol output{font-size:10px;color:#8a8a8a;min-width:3ch;text-align:center;font-variant-numeric:tabular-nums}
+@media (max-width:700px){.vol{left:auto;right:0;top:auto;bottom:calc(100% + 8px);transform:none}}
+@media (max-height:760px){.rail{gap:5px}.rail .rb{width:34px;height:34px}}
 .seek{flex:0 0 100%;display:flex;align-items:center;gap:8px;font-size:10px;color:#5c5c5c;font-variant-numeric:tabular-nums}
 .seek[hidden]{display:none}
 .seek input[type=range]{-webkit-appearance:none;appearance:none;flex:1;min-width:0;height:14px;margin:0;background:transparent;cursor:pointer;--p:0%}
@@ -374,8 +381,10 @@ body.ui .cpal.open{pointer-events:auto}
       <button class="ic" id="spprev" aria-label="Brano precedente"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
       <button class="ic" id="spplay" aria-label="Play o pausa"><svg viewBox="0 0 24 24"><path id="pp" d="M8 5v14l11-7z"/></svg></button>
       <button class="ic" id="spnext" aria-label="Brano successivo"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+      <button class="ic" id="volbtn" aria-label="Volume del PC" title="Volume del PC" aria-expanded="false" hidden><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.8-1-3.3-2.5-4v8c1.5-.7 2.5-2.3 2.5-4z"/></svg></button>
       <button class="ic disc" id="spoff" title="Scollega" aria-label="Scollega sorgente" hidden><svg viewBox="0 0 24 24"><path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/></svg></button>
     </div>
+    <div class="vol" id="vol" hidden><input type="range" id="vbar" min="0" max="100" step="1" aria-label="Volume"><output id="vnum"></output></div>
     <div class="seek" id="seek" hidden>
       <span id="tcur">0:00</span>
       <input type="range" id="sbar" min="0" max="1000" value="0" step="1" aria-label="Posizione nel brano">
@@ -409,6 +418,8 @@ body.ui .cpal.open{pointer-events:auto}
     <button class="rb" id="fs" data-tip="Schermo intero" aria-label="Schermo intero"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8v-2a2 2 0 0 1 2 -2h2"/><path d="M4 16v2a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M16 20h2a2 2 0 0 0 2 -2v-2"/></svg></button>
     <button class="rb" id="pomo" data-tip="Pomodoro" aria-label="Pomodoro"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 7h11"/><path d="M6.5 17h11"/><path d="M6 20v-2a6 6 0 1 1 12 0v2a1 1 0 0 1 -1 1h-10a1 1 0 0 1 -1 -1z"/><path d="M6 4v2a6 6 0 1 0 12 0v-2a1 1 0 0 0 -1 -1h-10a1 1 0 0 0 -1 1z"/></svg></button>
     <button class="rb" id="eye" data-tip="20-20-20" aria-label="Regola 20-20-20"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></svg></button>
+    <button class="rb" id="saver" data-tip="Avvia screensaver" aria-label="Avvia screensaver"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c.1 0 .2 0 .3 0a7.5 7.5 0 0 0 7.9 10.5a9 9 0 1 1 -8.2 -10.5z"/></svg></button>
+    <button class="rb" id="cfg" data-tip="Impostazioni tempi" aria-label="Impostazioni tempi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
     <button class="rb" id="fmt"></button>
     <button class="rb" id="theme" data-tip="Tema cassa" aria-label="Tema cassa"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21a9 9 0 0 1 0 -18c4.97 0 9 3.582 9 8c0 1.06 -.474 2.078 -1.318 2.828c-.844 .75 -1.989 1.172 -3.182 1.172h-2.5a2 2 0 0 0 -1 3.75a1.3 1.3 0 0 1 -1 2.25"/><path d="M8.5 10.5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M12.5 7.5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M16.5 10.5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/></svg></button>
     <button class="rb" id="clk" data-tip="Timer e sveglie" aria-label="Timer e sveglie"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 13m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M12 10v3l2 2"/><path d="M7 4l-2.75 2"/><path d="M17 4l2.75 2"/></svg></button>
@@ -1171,7 +1182,7 @@ body.ui .cpal.open{pointer-events:auto}
   /* ---------- Apertura App Spotify al click sul box ---------- */
   var playerEl = document.getElementById('player');
   playerEl.onclick = function(e){
-    if (e.target.closest('.ctl, .seek')) return;
+    if (e.target.closest('.ctl, .seek, .vol')) return;
     e.stopPropagation();
     var active = pick();
     if (!active) return;
@@ -1185,6 +1196,36 @@ body.ui .cpal.open{pointer-events:auto}
   };
 
   /* ---------- Comandi: agiscono sulla sorgente attiva ---------- */
+  var volEl = document.getElementById('vol'), vbar = document.getElementById('vbar'), volBtn = document.getElementById('volbtn');
+  var vnum = document.getElementById('vnum'), volHold = 0, volSend = 0, volHide = 0;
+  function drawVol(){
+    ipcRenderer.invoke('vol-get').then(showVol).catch(function(){});
+  }
+  function showVol(v){
+    if (typeof v !== 'number') return;
+    volBtn.hidden = false;
+    if (Date.now() < volHold) return; /* non riportare indietro il cursore mentre lo muovi */
+    vbar.value = v; vnum.textContent = v;
+  }
+  function closeVol(){ volEl.hidden = true; volBtn.setAttribute('aria-expanded', 'false'); clearTimeout(volHide); }
+  function keepVol(){ clearTimeout(volHide); volHide = setTimeout(closeVol, 4000); }
+  volBtn.onclick = function(e){
+    e.stopPropagation();
+    if (!volEl.hidden){ closeVol(); return; }
+    volEl.hidden = false; volBtn.setAttribute('aria-expanded', 'true'); drawVol(); keepVol();
+  };
+  volEl.onclick = function(e){ e.stopPropagation(); };
+  document.addEventListener('click', closeVol);
+  vbar.addEventListener('input', function(){
+    var v = +vbar.value; vnum.textContent = v; volHold = Date.now() + 1500; keepVol();
+    clearTimeout(volSend);
+    volSend = setTimeout(function(){
+      ipcRenderer.invoke('vol-set', v).then(function(r){ if (typeof r !== 'number') msg('Volume di Windows non modificato'); })
+        .catch(function(){ msg('Volume di Windows non modificato'); });
+    }, 100);
+  });
+  drawVol();
+  setInterval(function(){ if (!volEl.hidden) drawVol(); }, 2000); /* segue i tasti volume della tastiera */
   function ctl(c){ var a = pick(); if (!a) return; if (a === sp) spCmd(c); else if (a === yt) ytCmd(c); else peCmd(c); }
   function on(b, f){ b.onclick = function(e){ e.stopPropagation(); f(); }; }
   on(btns[0], function(){ ctl('prev'); });
@@ -1793,7 +1834,7 @@ body.ui .cpal.open{pointer-events:auto}
 
   /* Dopo un po' di inattività parte lo screensaver (screensaver.html, a schermo intero su tutti i monitor).
      Se non può partire (versione vecchia dell'involucro, errore) si ripiega sullo schermo nero. */
-  var IDLE_MIN = 5; /* minuti senza mouse, tastiera o tocco */
+  var IDLE_MIN = 5; /* minuti senza mouse, tastiera o tocco: si cambia dalle Impostazioni */
   var blackout = document.getElementById('blackout'), lastAct = Date.now(), saverOn = false, saverAsk = false;
   /* Al risveglio: ridisegna subito tutto e riporta i dati aggiornati */
   function resumeUi(){
@@ -1818,6 +1859,11 @@ body.ui .cpal.open{pointer-events:auto}
     }, true);
   });
   window.addEventListener('focus', function(){ lastAct = Date.now(); }); /* rientro nell'app: l'inattività riparte da zero */
+  function applyCfg(c){ if (c && c.saverIdleMin) IDLE_MIN = c.saverIdleMin; }
+  ipcRenderer.invoke('cfg-get').then(applyCfg).catch(function(){});
+  ipcRenderer.on('cfg-changed', function(e, c){ applyCfg(c); lastAct = Date.now(); });
+  document.getElementById('cfg').onclick = function(e){ e.stopPropagation(); ipcRenderer.send('open-settings'); };
+  document.getElementById('saver').onclick = function(e){ e.stopPropagation(); this.blur(); saverOn = true; ipcRenderer.send('saver-now'); };
   ipcRenderer.on('saver-closed', function(){ wake(); }); /* l'input che ha chiuso lo screensaver riparte da zero */
   setInterval(function(){
     if (blackout.classList.contains('show') || saverOn || saverAsk) return;

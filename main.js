@@ -8,7 +8,9 @@ const { autoUpdater } = require('electron-updater');
 
 /* Versione dell'"involucro" (questo file). Aumentala SOLO se cambi main.js in modo che
    i vecchi index.html/mini.html/screensaver.html non funzionino più: in quel caso serve rifare npm run dist. */
-const SHELL_API = 12; // 12: login Spotify in finestra isolata (spotify-auth) + pausa 20-20-20 senza uscita anticipata
+const SHELL_API = 14; // 14: volume generale di Windows (vol-get, vol-set)
+                     // 13: avviso pre-pausa, finestra Impostazioni, avvio manuale screensaver (cfg-get, open-settings, saver-now)
+                     // 12: login Spotify in finestra isolata (spotify-auth) + pausa 20-20-20 senza uscita anticipata
                      // 11: 20-20-20 automatico (nuovi canali IPC eye-get, eye-toggle, eye-skip; usa powerMonitor)
                      // 10: icone di avvio Spotify/Pear + pillola batteria/Wi-Fi/Bluetooth (nuovi canali IPC apps-running, sys-status, open-quick-settings)
                      // 9: screensaver parte anche con musicPass/focus bloccati (dopo 10 min) + log saver-debug.log
@@ -20,7 +22,8 @@ const SHELL_API = 12; // 12: login Spotify in finestra isolata (spotify-auth) + 
 const argv = process.argv.map(s => s.toLowerCase());
 const MODE = (argv.includes('--screensaver') || argv.includes('/s')) ? 'saver'
            : argv.some(x => x.startsWith('/p')) ? 'preview'
-           : 'app';                       // /c e nessun argomento aprono l'app
+           : argv.some(x => x.startsWith('/c')) ? 'config'  // pulsante "Impostazioni" di Windows
+           : 'app';
 
 
 let mainWindow;
@@ -312,9 +315,197 @@ function closeMini() {
    Dopo 20 minuti compare un overlay a schermo intero di 20 secondi ("guarda lontano").
    Il contatore riparte da zero se: resti inattivo 5 minuti, blocchi lo schermo, il PC va in sospensione,
    parte lo screensaver, finisci (o salti) una pausa. "Non disturbare" (pulsante occhio) lo sospende. */
-const EYE_WORK_MS = 20 * 60 * 1000;   // utilizzo dopo cui scatta la pausa
-const EYE_BREAK_S = 20;               // durata della pausa
 const EYE_IDLE_RESET_S = 5 * 60;      // inattività che vale come pausa già fatta
+/* Tempi modificabili dalla finestra Impostazioni: [predefinito, minimo, massimo] */
+const CFG = { eyeWorkMin: [20, 1, 120], eyeBreakS: [20, 5, 300], eyeWarnS: [30, 0, 120], saverIdleMin: [5, 1, 120] };
+function readCfg() {
+  const s = readSettings(), out = {};
+  Object.keys(CFG).forEach(k => {
+    const [def, lo, hi] = CFG[k], n = Math.round(Number(s[k] === undefined ? def : s[k]));
+    out[k] = Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : def;
+  });
+  return out;
+}
+
+/* Avviso discreto in alto al centro: non prende il focus e lascia passare i clic */
+let warnWin = null;
+const WARN_HTML = `<!DOCTYPE html><html lang="it"><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;overflow:hidden;background:transparent;font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}
+div{margin:6px auto;width:max-content;display:flex;align-items:center;gap:10px;padding:7px 8px 7px 16px;background:#141414;
+border:1px solid #2a2a2a;border-radius:999px;color:#bdb9ae;font-size:13px}
+b{min-width:3.4ch;text-align:center;padding:3px 7px;border-radius:999px;background:#ece8dd;color:#111;font-variant-numeric:tabular-nums}
+</style></head><body><div role="status">Tra poco pausa occhi <b id="n"></b></div><script>
+const end = +new URLSearchParams(location.search).get('end');
+const d = () => { document.getElementById('n').textContent = Math.max(0, Math.ceil((end - Date.now()) / 1000)) + ' s'; };
+d(); setInterval(d, 250);
+</script></body></html>`;
+function warnClose() {
+  if (warnWin && !warnWin.isDestroyed()) warnWin.destroy();
+  warnWin = null;
+}
+function warnShow(ms) {
+  if (warnWin) return;
+  const file = path.join(app.getPath('userData'), 'eye-warn.html');
+  try { fs.writeFileSync(file, WARN_HTML); } catch (e) { return; }
+  const wa = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const w = new BrowserWindow({
+    width: 300, height: 48, x: wa.x + Math.round((wa.width - 300) / 2), y: wa.y + 8,
+    frame: false, transparent: true, hasShadow: false, resizable: false, focusable: false, skipTaskbar: true, show: false,
+    webPreferences: { sandbox: true, backgroundThrottling: false }
+  });
+  warnWin = w;
+  w.setIgnoreMouseEvents(true);
+  w.setAlwaysOnTop(true, 'screen-saver');
+  w.loadFile(file, { query: { end: String(Date.now() + ms) } });
+  w.once('ready-to-show', () => { if (!w.isDestroyed()) { w.showInactive(); w.moveTop(); } });
+  w.on('closed', () => { if (warnWin === w) warnWin = null; });
+}
+
+/* Finestra Impostazioni (dall'app o dal pulsante del pannello screensaver di Windows) */
+let cfgWin = null;
+const cfgRow = (k, label, unit) => `<label>${label}<span><input type="number" id="${k}" min="${CFG[k][1]}" max="${CFG[k][2]}" required> ${unit}</span></label>`;
+const CFG_HTML = `<!DOCTYPE html><html lang="it"><head><meta charset="utf-8"><title>Impostazioni Flip Clock</title><style>
+*{box-sizing:border-box;margin:0}
+body{background:#000;color:#ece8dd;font:14px "Helvetica Neue",Helvetica,Arial,sans-serif;padding:18px 22px;color-scheme:dark}
+h2{font-size:15px;margin:6px 0}
+label{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid #1f1f1f}
+span{color:#8a8a8a;width:120px}
+input{width:72px;padding:7px;background:#141414;border:1px solid #2a2a2a;border-radius:8px;color:#fff;font:inherit;text-align:center}
+p{font-size:12px;color:#8a8a8a;margin:10px 0 14px}
+button{width:100%;padding:11px;border:0;border-radius:12px;background:#ece8dd;color:#111;font:inherit;font-weight:700;cursor:pointer}
+</style></head><body><form id="f">
+<h2>Pausa occhi</h2>
+${cfgRow('eyeWorkMin', 'Pausa ogni', 'minuti')}
+${cfgRow('eyeBreakS', 'Durata della pausa', 'secondi')}
+${cfgRow('eyeWarnS', 'Avviso in anticipo di', 'secondi')}
+<p>Con 0 secondi l\u2019avviso non compare.</p>
+<h2>Screensaver</h2>
+${cfgRow('saverIdleMin', 'Avvio dopo', 'minuti')}
+<p>Vale quando Flip Clock \u00e8 aperto. L\u2019attesa del pannello di Windows si regola l\u00ec.</p>
+<button>Salva</button></form><script>
+const { ipcRenderer } = require('electron');
+const keys = ${JSON.stringify(Object.keys(CFG))};
+ipcRenderer.invoke('cfg-get').then(c => keys.forEach(k => { document.getElementById(k).value = c[k]; }));
+document.getElementById('f').onsubmit = e => {
+  e.preventDefault();
+  const c = {}; keys.forEach(k => { c[k] = +document.getElementById(k).value; });
+  ipcRenderer.invoke('cfg-set', c).then(ok => { if (ok) window.close(); else alert('Salvataggio non riuscito'); });
+};
+</script></body></html>`;
+function openSettings() {
+  if (cfgWin && !cfgWin.isDestroyed()) { cfgWin.focus(); return; }
+  const file = path.join(app.getPath('userData'), 'settings.html');
+  try { fs.writeFileSync(file, CFG_HTML); } catch (e) { return; }
+  cfgWin = new BrowserWindow({
+    width: 420, height: 500, useContentSize: true, resizable: false, maximizable: false, autoHideMenuBar: true, backgroundColor: '#000',
+    webPreferences: { nodeIntegration: true, contextIsolation: false }
+  });
+  cfgWin.setMenu(null);
+  if (locked) cfgWin.setAlwaysOnTop(true, 'screen-saver');
+  cfgWin.loadFile(file);
+  cfgWin.on('closed', () => { cfgWin = null; });
+}
+ipcMain.on('open-settings', openSettings);
+ipcMain.handle('cfg-get', () => readCfg());
+ipcMain.handle('cfg-set', (e, c) => {
+  const clean = {};
+  Object.keys(CFG).forEach(k => { if (c && Number.isFinite(c[k])) clean[k] = c[k]; });
+  try { fs.writeFileSync(settingsFile(), JSON.stringify(Object.assign(readSettings(), clean))); } catch (err) { return false; }
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('cfg-changed', readCfg());
+  return true;
+});
+
+/* Avvio manuale dello screensaver: piccolo ritardo per non chiuderlo con lo stesso clic */
+ipcMain.on('saver-now', () => {
+  if (MODE !== 'app' || saverWins.length) return;
+  setTimeout(() => {
+    if (saverWins.length) return;
+    saverRestoreFocus = true;
+    startScreensaver(true, true);
+  }, 600);
+});
+
+/* ---------- Volume generale di Windows (Core Audio) ----------
+   Un solo processo PowerShell resta in ascolto: riceve "get" o "set N" e risponde con il volume attuale. */
+const VOL_PS = `
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume {
+  int f0(); int f1(); int f2(); int f3();
+  int SetMasterVolumeLevelScalar(float v, Guid ctx);
+  int f5();
+  int GetMasterVolumeLevelScalar(out float v);
+  int f7(); int f8(); int f9(); int f10();
+  int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, Guid ctx);
+}
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice { int Activate(ref Guid iid, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator { int f0(); int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice d); }
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator {}
+public static class Vol {
+  static IAudioEndpointVolume Ep() {
+    IMMDevice d;
+    Marshal.ThrowExceptionForHR(((IMMDeviceEnumerator)(new MMDeviceEnumerator())).GetDefaultAudioEndpoint(0, 1, out d));
+    Guid iid = typeof(IAudioEndpointVolume).GUID; object o;
+    Marshal.ThrowExceptionForHR(d.Activate(ref iid, 23, IntPtr.Zero, out o));
+    return (IAudioEndpointVolume)o;
+  }
+  public static int Get() { float v; Marshal.ThrowExceptionForHR(Ep().GetMasterVolumeLevelScalar(out v)); return (int)Math.Round(v * 100); }
+  public static void Set(int v) {
+    IAudioEndpointVolume e = Ep();
+    Marshal.ThrowExceptionForHR(e.SetMasterVolumeLevelScalar(v / 100f, Guid.Empty));
+    if (v > 0) e.SetMute(false, Guid.Empty);
+  }
+}
+'@
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  try {
+    if ($line.StartsWith('set ')) { [Vol]::Set([int]$line.Substring(4)) }
+    [Console]::Out.WriteLine([Vol]::Get())
+  } catch { [Console]::Out.WriteLine('err') }
+}
+`;
+let volProc = null, volQueue = [];
+function volStop() {
+  if (volProc) volProc.kill();
+  volProc = null;
+  volQueue.splice(0).forEach(done => done(null));
+}
+function volStart() {
+  const file = path.join(app.getPath('userData'), 'volume.ps1');
+  fs.writeFileSync(file, VOL_PS);
+  const p = require('child_process').spawn('powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], { windowsHide: true });
+  volProc = p;
+  let buf = '';
+  p.stdout.on('data', d => {
+    buf += d;
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop();
+    lines.forEach(l => { const done = volQueue.shift(); if (done) done(/^\d+$/.test(l) ? +l : null); });
+  });
+  p.stderr.resume();
+  p.stdin.on('error', () => {});
+  const gone = () => { if (volProc === p) volStop(); };
+  p.on('error', gone);
+  p.on('exit', gone);
+}
+function volCmd(cmd) {
+  if (process.platform !== 'win32') return Promise.resolve(null);
+  return new Promise(resolve => {
+    try { if (!volProc) volStart(); } catch (e) { return resolve(null); }
+    const timer = setTimeout(volStop, 15000); // processo bloccato: si riavvia alla prossima richiesta
+    volQueue.push(v => { clearTimeout(timer); resolve(v); });
+    volProc.stdin.write(cmd + '\n');
+  });
+}
+ipcMain.handle('vol-get', () => volCmd('get'));
+ipcMain.handle('vol-set', (e, v) => volCmd('set ' + Math.min(100, Math.max(0, Math.round(+v) || 0))));
+app.on('will-quit', volStop);
+
 let eyeDnd = false;                   // "non disturbare" (salvato in settings.json)
 let eyeActiveMs = 0, eyeLast = Date.now(), eyeWins = [], eyeEndTimer = null, eyeClosing = false;
 
@@ -348,6 +539,7 @@ if (q.get('blank') !== '1') {
 </script></body></html>`;
 
 function eyeClose(reset) {
+  warnClose();
   clearTimeout(eyeEndTimer); eyeEndTimer = null;
   eyeClosing = true;
   const ws = eyeWins; eyeWins = [];
@@ -364,9 +556,11 @@ function eyeClose(reset) {
 }
 function eyeShow() {
   if (eyeWins.length) return;
+  warnClose();
   const file = path.join(app.getPath('userData'), 'eye-break.html');
   try { fs.writeFileSync(file, EYE_HTML); } catch (e) { return; }
-  const end = Date.now() + EYE_BREAK_S * 1000;
+  const breakMs = readCfg().eyeBreakS * 1000;
+  const end = Date.now() + breakMs;
   const primary = screen.getPrimaryDisplay().id;
   eyeClosing = false;
   screen.getAllDisplays().forEach(d => {
@@ -382,20 +576,23 @@ function eyeShow() {
     w.on('closed', () => { eyeWins = eyeWins.filter(x => x !== w); });
     eyeWins.push(w);
   });
-  eyeEndTimer = setTimeout(() => eyeClose(true), EYE_BREAK_S * 1000);
+  eyeEndTimer = setTimeout(() => eyeClose(true), breakMs);
 }
 function eyeTick() {
   const now = Date.now(), dt = Math.min(now - eyeLast, 15000); // un salto lungo (sospensione) non conta come uso
   eyeLast = now;
   if (eyeWins.length) return;
-  if (eyeDnd || saverWins.length || powerMonitor.getSystemIdleTime() >= EYE_IDLE_RESET_S) { eyeActiveMs = 0; return; }
+  if (eyeDnd || saverWins.length || powerMonitor.getSystemIdleTime() >= EYE_IDLE_RESET_S) { eyeActiveMs = 0; warnClose(); return; }
   eyeActiveMs += dt;
-  if (eyeActiveMs >= EYE_WORK_MS) eyeShow();
+  const c = readCfg(), left = c.eyeWorkMin * 60000 - eyeActiveMs;
+  if (left <= 0) eyeShow();
+  else if (left <= c.eyeWarnS * 1000) warnShow(left);
+  else warnClose();
 }
 function startEyeWatch() {
   eyeDnd = readSettings().eyeDnd === true;
-  ['suspend', 'resume', 'lock-screen', 'unlock-screen'].forEach(ev => powerMonitor.on(ev, () => { eyeActiveMs = 0; eyeLast = Date.now(); }));
-  setInterval(eyeTick, 5000);
+  ['suspend', 'resume', 'lock-screen', 'unlock-screen'].forEach(ev => powerMonitor.on(ev, () => { eyeActiveMs = 0; eyeLast = Date.now(); warnClose(); }));
+  setInterval(eyeTick, 1000);
 }
 ipcMain.handle('eye-get', () => ({ dnd: eyeDnd }));
 ipcMain.handle('eye-toggle', () => {
@@ -407,7 +604,7 @@ ipcMain.handle('eye-toggle', () => {
 
 let saverWins = []; // finestre dello screensaver aperte dall'app (in modalità /s restano vuote)
 let saverRestoreFocus = false; // vero se all'avvio dello screensaver l'orologio era visibile e in primo piano
-function startScreensaver(embedded) {
+function startScreensaver(embedded, manual) {
   const primary = screen.getPrimaryDisplay().id;
   const s = readSettings();
   screen.getAllDisplays().forEach(d => {
@@ -421,7 +618,7 @@ function startScreensaver(embedded) {
       query: { blank: d.id === primary ? '0' : '1', h24: s.h24 === false ? '0' : '1', embedded: embedded ? '1' : '0' }
     });
     w.once('ready-to-show', () => {
-      if (embedded && powerMonitor.getSystemIdleTime() < 5) {
+      if (embedded && !manual && powerMonitor.getSystemIdleTime() < 5) {
         closeSaverWindows();
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('saver-closed');
         return;
@@ -458,7 +655,6 @@ ipcMain.on('close-screensaver', () => {
    - Se l'app è minimizzata, nascosta, senza focus o con musicPass attivo, parte solo quando tutto il PC è inattivo
      da almeno SAVER_IDLE_S secondi (powerMonitor.getSystemIdleTime), evitando di comparire mentre usi altre app.
    - Il mini orologio e UniMiB attiva (visibile, non minimizzata e col focus) restano esclusi. */
-const SAVER_IDLE_S = 5 * 60;
 let saverLogLast = '', saverLogAt = 0;
 /* Diagnostica: scrive in userData/saver-debug.log perché lo screensaver non parte (una riga a ogni cambio di motivo, o ogni 60 s) */
 function saverLog(why) {
@@ -482,7 +678,7 @@ ipcMain.handle('start-saver', () => {
   const minimizedOrHidden = mainWindow.isMinimized() || !mainWindow.isVisible();
   const unfocused = musicPass || !mainWindow.isFocused();
   const idleS = powerMonitor.getSystemIdleTime();
-  if (idleS < SAVER_IDLE_S) {
+  if (idleS < readCfg().saverIdleMin * 60) {
     saverLog('SKIP PC attivo (' + (minimizedOrHidden ? 'finestra minimizzata/nascosta' : (unfocused ? 'altro programma davanti' : 'input recente')) + ')');
     return 'skip';
   }
@@ -1163,6 +1359,7 @@ app.whenReady().then(() => {
   if (!gotLock) return;
   if (MODE === 'preview') { app.quit(); return; }
   if (MODE === 'saver') { startScreensaver(); return; }
+  if (MODE === 'config') { openSettings(); return; }
 
   createWindow();
   startEyeWatch();

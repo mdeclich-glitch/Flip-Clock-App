@@ -1,9 +1,9 @@
 {
-  "version": "1.12.13",
-  "shellApi": 12,
-  "shellHash": "c28bdbe005da00d26a41cde47c9044cad07c08f107c1da8176161bac450f9463",
+  "version": "1.12.14",
+  "shellApi": 14,
+  "shellHash": "41d9a4bca832d90227a85f3c44857b4c101708d0a462ae5c429ffd48189c9e42",
   "files": {
-    "index.html": "a475567f9b36fa8795c279525e9252c1ba63bbffaee789d0a5c03124b5467edb",
+    "index.html": "99d6cfabcef465cb04aa79397ec0b3283f0ef46cd74d4bfa5848347c6a4ba62d",
     "mini.html": "e62a15f025777166425793f5668bbb468d8b8bad4f144bffc41f62177efc5ab0",
     "screensaver.html": "64efef3ffe033156dea955e462bda57f5a255494999e91c7bb81b1893609d9bd"
   }
